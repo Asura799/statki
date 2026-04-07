@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect } from 'react'
 import GameBoard, { BoardGrid, CellState, cellKey } from './components/GameBoard'
 import ShipPanel, { SHIP_DEFS } from './components/ShipPanel'
+import { supabase } from './lib/supabase'
 
 // Tworzy pustą planszę 10×10
 function createEmptyGrid(): BoardGrid {
@@ -48,6 +49,20 @@ function isValidPlacement(cells: [number, number][], grid: BoardGrid): boolean {
 
 export default function App() {
   const [grid, setGrid] = useState<BoardGrid>(createEmptyGrid)
+
+  // Test połączenia z Supabase — odczyt liczby rekordów z tabeli games
+  useEffect(() => {
+    supabase
+      .from('games')
+      .select('*', { count: 'exact', head: true })
+      .then(({ count, error }) => {
+        if (error) {
+          console.error('[Supabase] błąd połączenia:', error.message)
+        } else {
+          console.log(`[Supabase] połączono ✓ — rekordów w games: ${count}`)
+        }
+      })
+  }, [])
 
   // Aktualnie wybrany statek z panelu
   const [selectedShipId, setSelectedShipId] = useState<string | null>(null)
