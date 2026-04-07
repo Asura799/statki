@@ -1,0 +1,22 @@
+# zależności
+node_modules/
+
+# artefakty budowania
+dist/
+dist-ssr/
+
+# środowisko lokalne
+.env
+.env.local
+.env.*.local
+
+# logi
+npm-debug.log*
+
+# IDE
+.vscode/
+.idea/
+
+# system
+.DS_Store
+Thumbs.db
