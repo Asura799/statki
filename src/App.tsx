@@ -3,6 +3,7 @@ import GameBoard, { BoardGrid, CellState, cellKey } from './components/GameBoard
 import ShipPanel, { SHIP_DEFS } from './components/ShipPanel'
 import Lobby, { GameInfo } from './components/Lobby'
 import WaitingRoom from './components/WaitingRoom'
+import Battle from './components/Battle'
 import { supabase } from './lib/supabase'
 
 type Screen = 'lobby' | 'waiting' | 'setup' | 'battle'
@@ -214,13 +215,7 @@ export default function App() {
   }
 
   if (screen === 'battle') {
-    return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
-        <p className="text-2xl font-bold text-cyan-300">
-          ⚔️ Bitwa rozpoczęta! (wkrótce…)
-        </p>
-      </div>
-    )
+    return <Battle gameInfo={gameInfo!} myGrid={grid} onLeave={handleLeaveGame} />
   }
 
   // screen === 'setup'

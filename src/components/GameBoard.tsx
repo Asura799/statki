@@ -5,7 +5,7 @@ const ROWS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']
 const COLS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 // Możliwe stany pojedynczego pola
-export type CellState = 'empty' | 'ship' | 'hit' | 'miss'
+export type CellState = 'empty' | 'ship' | 'hit' | 'miss' | 'sunk'
 
 // Plansza to tablica 10×10 stanów pól
 export type BoardGrid = CellState[][]
@@ -45,6 +45,9 @@ function cellColorClass(
     return 'bg-rose-500 hover:bg-rose-400 text-white border-rose-700'
   if (state === 'miss')
     return 'bg-teal-100 hover:bg-teal-50 text-teal-600 border-teal-300'
+  // Zatopiony statek — ciemna czerwień, brak hover (pole ostateczne)
+  if (state === 'sunk')
+    return 'bg-red-950 text-orange-300 border-orange-800'
   if (state === 'ship' && !hideShips)
     return 'bg-slate-500 hover:bg-slate-400 text-slate-200 border-slate-600'
   // puste pole — głęboki ocean
@@ -74,8 +77,9 @@ function Cell({ state, hideShips, rowLabel, colIndex, isPreview, previewValid, o
   }, [onClick])
 
   let content = ''
-  if (state === 'hit') content = '✕'
+  if (state === 'hit')  content = '✕'
   else if (state === 'miss') content = '·'
+  else if (state === 'sunk') content = '▪'   // zatopiony segment statku
   // W podglądzie pokaż symbol statku
   else if (isPreview) content = '▪'
 
