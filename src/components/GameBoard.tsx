@@ -10,15 +10,37 @@ export type CellState = 'empty' | 'ship' | 'hit' | 'miss'
 // Plansza to tablica 10×10 stanów pól
 export type BoardGrid = CellState[][]
 
+// Klucz pola w formacie "wiersz,kolumna"
+export function cellKey(row: number, col: number): string {
+  return `${row},${col}`
+}
+
 interface GameBoardProps {
   grid: BoardGrid
   onCellClick: (row: number, col: number) => void
   // Flaga ukrywająca statki (np. na planszy przeciwnika)
   hideShips?: boolean
+  // Podgląd rozmieszczanego statku
+  previewCells?: Set<string>
+  previewValid?: boolean
+  onCellHover?: (row: number, col: number) => void
+  onBoardLeave?: () => void
 }
 
-// Zwraca klasy tła i tekstu dla danego stanu pola
-function cellColorClass(state: CellState, hideShips: boolean): string {
+// Zwraca klasy tła i tekstu dla danego stanu pola z uwzględnieniem podglądu
+function cellColorClass(
+  state: CellState,
+  hideShips: boolean,
+  isPreview: boolean,
+  previewValid: boolean,
+): string {
+  // Podgląd nadpisuje normalny kolor
+  if (isPreview) {
+    return previewValid
+      ? 'bg-cyan-300 border-cyan-200 text-cyan-900'
+      : 'bg-rose-400 border-rose-300 text-white'
+  }
+
   if (state === 'hit')
     return 'bg-rose-500 hover:bg-rose-400 text-white border-rose-700'
   if (state === 'miss')
@@ -34,11 +56,14 @@ interface CellProps {
   hideShips: boolean
   rowLabel: string
   colIndex: number
+  isPreview: boolean
+  previewValid: boolean
   onClick: () => void
+  onHover: () => void
 }
 
-// Pojedyncze pole planszy z animacją kliknięcia
-function Cell({ state, hideShips, rowLabel, colIndex, onClick }: CellProps) {
+// Pojedyncze pole planszy z animacją kliknięcia i obsługą hover
+function Cell({ state, hideShips, rowLabel, colIndex, isPreview, previewValid, onClick, onHover }: CellProps) {
   const [splashing, setSplashing] = useState(false)
 
   const handleClick = useCallback(() => {
@@ -51,8 +76,10 @@ function Cell({ state, hideShips, rowLabel, colIndex, onClick }: CellProps) {
   let content = ''
   if (state === 'hit') content = '✕'
   else if (state === 'miss') content = '·'
+  // W podglądzie pokaż symbol statku
+  else if (isPreview) content = '▪'
 
-  const colorClass = cellColorClass(state, hideShips)
+  const colorClass = cellColorClass(state, hideShips, isPreview, previewValid)
   const animClass = splashing ? 'animate-[cell-splash]' : ''
 
   return (
@@ -66,6 +93,7 @@ function Cell({ state, hideShips, rowLabel, colIndex, onClick }: CellProps) {
         ${colorClass} ${animClass}
       `}
       onClick={handleClick}
+      onMouseEnter={onHover}
       role="button"
       aria-label={`${rowLabel}${colIndex + 1}`}
     >
@@ -74,9 +102,20 @@ function Cell({ state, hideShips, rowLabel, colIndex, onClick }: CellProps) {
   )
 }
 
-export default function GameBoard({ grid, onCellClick, hideShips = false }: GameBoardProps) {
+export default function GameBoard({
+  grid,
+  onCellClick,
+  hideShips = false,
+  previewCells,
+  previewValid = true,
+  onCellHover,
+  onBoardLeave,
+}: GameBoardProps) {
   return (
-    <div className="inline-block rounded-xl overflow-hidden shadow-2xl shadow-cyan-900/60 border border-cyan-800">
+    <div
+      className="inline-block rounded-xl overflow-hidden shadow-2xl shadow-cyan-900/60 border border-cyan-800"
+      onMouseLeave={onBoardLeave}
+    >
       {/* Nagłówek z numerami kolumn */}
       <div className="flex bg-cyan-950">
         {/* Pusty narożnik */}
@@ -100,16 +139,22 @@ export default function GameBoard({ grid, onCellClick, hideShips = false }: Game
           </div>
 
           {/* Pola wiersza */}
-          {COLS.map((_, colIndex) => (
-            <Cell
-              key={colIndex}
-              state={grid[rowIndex][colIndex]}
-              hideShips={hideShips}
-              rowLabel={row}
-              colIndex={colIndex}
-              onClick={() => onCellClick(rowIndex, colIndex)}
-            />
-          ))}
+          {COLS.map((_, colIndex) => {
+            const key = cellKey(rowIndex, colIndex)
+            return (
+              <Cell
+                key={colIndex}
+                state={grid[rowIndex][colIndex]}
+                hideShips={hideShips}
+                rowLabel={row}
+                colIndex={colIndex}
+                isPreview={previewCells?.has(key) ?? false}
+                previewValid={previewValid}
+                onClick={() => onCellClick(rowIndex, colIndex)}
+                onHover={() => onCellHover?.(rowIndex, colIndex)}
+              />
+            )
+          })}
         </div>
       ))}
     </div>
