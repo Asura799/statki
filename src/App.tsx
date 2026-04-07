@@ -1,7 +1,11 @@
 import { useState, useMemo, useCallback, useEffect } from 'react'
 import GameBoard, { BoardGrid, CellState, cellKey } from './components/GameBoard'
 import ShipPanel, { SHIP_DEFS } from './components/ShipPanel'
+import Lobby, { GameInfo } from './components/Lobby'
+import WaitingRoom from './components/WaitingRoom'
 import { supabase } from './lib/supabase'
+
+type Screen = 'lobby' | 'waiting' | 'setup' | 'battle'
 
 // Tworzy pustą planszę 10×10
 function createEmptyGrid(): BoardGrid {
@@ -22,23 +26,19 @@ function getShipCells(
 
 // Sprawdza czy rozmieszczenie jest poprawne (granice + brak kolizji + brak sąsiedztwa)
 function isValidPlacement(cells: [number, number][], grid: BoardGrid): boolean {
-  // Zbiór pól nowego statku — potrzebny przy sprawdzaniu sąsiadów
   const newCellSet = new Set(cells.map(([r, c]) => `${r},${c}`))
 
   for (const [r, c] of cells) {
-    // Sprawdź granice planszy
     if (r < 0 || r >= 10 || c < 0 || c >= 10) return false
-    // Sprawdź kolizję z istniejącym statkiem
     if (grid[r][c] === 'ship') return false
 
-    // Sprawdź wszystkich 8 sąsiadów — statki nie mogą się stykać nawet narożnikami
+    // Statki nie mogą się stykać nawet narożnikami
     for (let dr = -1; dr <= 1; dr++) {
       for (let dc = -1; dc <= 1; dc++) {
         if (dr === 0 && dc === 0) continue
         const nr = r + dr
         const nc = c + dc
         if (nr < 0 || nr >= 10 || nc < 0 || nc >= 10) continue
-        // Pomijamy komórki należące do samego rozmieszczanego statku
         if (newCellSet.has(`${nr},${nc}`)) continue
         if (grid[nr][nc] === 'ship') return false
       }
@@ -48,66 +48,90 @@ function isValidPlacement(cells: [number, number][], grid: BoardGrid): boolean {
 }
 
 export default function App() {
-  const [grid, setGrid] = useState<BoardGrid>(createEmptyGrid)
+  const [screen, setScreen]     = useState<Screen>('lobby')
+  const [gameInfo, setGameInfo] = useState<GameInfo | null>(null)
 
-  // Test połączenia z Supabase — odczyt liczby rekordów z tabeli games
-  useEffect(() => {
-    supabase
-      .from('games')
-      .select('*', { count: 'exact', head: true })
-      .then(({ count, error }) => {
-        if (error) {
-          console.error('[Supabase] błąd połączenia:', error.message)
-        } else {
-          console.log(`[Supabase] połączono ✓ — rekordów w games: ${count}`)
-        }
-      })
-  }, [])
-
-  // Aktualnie wybrany statek z panelu
+  // ── Stan rozstawiania statków ──────────────────────────────
+  const [grid, setGrid]           = useState<BoardGrid>(createEmptyGrid)
   const [selectedShipId, setSelectedShipId] = useState<string | null>(null)
-
-  // Orientacja rozmieszczanego statku
-  const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
-
-  // Pole, nad którym unosi się kursor (null = poza planszą)
-  const [hoverCell, setHoverCell] = useState<[number, number] | null>(null)
-
-  // Liczba pozostałych egzemplarzy każdego statku do postawienia
+  const [orientation, setOrientation]       = useState<'horizontal' | 'vertical'>('horizontal')
+  const [hoverCell, setHoverCell]           = useState<[number, number] | null>(null)
   const [remainingCounts, setRemainingCounts] = useState<Record<string, number>>(
     () => Object.fromEntries(SHIP_DEFS.map((s) => [s.id, s.totalCount])),
   )
+  // Czy gracz wysłał już swoją planszę (czeka na przeciwnika)
+  const [waitingForOpponent, setWaitingForOpponent] = useState(false)
 
-  // Wyliczony podgląd na podstawie zaznaczonego statku i pozycji kursora
+  // ── Realtime: nasłuchuj zmian statusu gry ─────────────────
+  useEffect(() => {
+    if (!gameInfo || screen === 'lobby') return
+
+    const channel = supabase
+      .channel(`game-status:${gameInfo.gameId}`)
+      .on(
+        'postgres_changes',
+        {
+          event:  'UPDATE',
+          schema: 'public',
+          table:  'games',
+          filter: `id=eq.${gameInfo.gameId}`,
+        },
+        (payload) => {
+          const newStatus = (payload.new as { status: string }).status
+
+          // Gracz 1 na ekranie waiting — przeciwnik dołączył, można rozstawiać
+          if (newStatus === 'placing' && screen === 'waiting') {
+            setScreen('setup')
+          }
+
+          // Obaj gracze gotowi — zaczyna się bitwa
+          if (newStatus === 'playing') {
+            setScreen('battle')
+          }
+        },
+      )
+      .subscribe()
+
+    return () => { supabase.removeChannel(channel) }
+  }, [gameInfo, screen])
+
+  // ── Obsługa wejścia do gry z lobby ────────────────────────
+  const handleEnterGame = useCallback((info: GameInfo) => {
+    setGameInfo(info)
+    // Gracz 1 czeka na przeciwnika; gracz 2 od razu widzi planszę
+    setScreen(info.isPlayer1 ? 'waiting' : 'setup')
+  }, [])
+
+  const handleLeaveGame = useCallback(() => {
+    setGameInfo(null)
+    setScreen('lobby')
+    setGrid(createEmptyGrid())
+    setSelectedShipId(null)
+    setRemainingCounts(Object.fromEntries(SHIP_DEFS.map((s) => [s.id, s.totalCount])))
+    setWaitingForOpponent(false)
+  }, [])
+
+  // ── Logika planszy ────────────────────────────────────────
   const { previewCells, previewValid } = useMemo(() => {
     if (!selectedShipId || !hoverCell) return { previewCells: undefined, previewValid: true }
-
-    const ship = SHIP_DEFS.find((s) => s.id === selectedShipId)!
+    const ship  = SHIP_DEFS.find((s) => s.id === selectedShipId)!
     const cells = getShipCells(hoverCell[0], hoverCell[1], ship.length, orientation)
     const valid = isValidPlacement(cells, grid)
-    const cellSet = new Set(cells.map(([r, c]) => cellKey(r, c)))
-
-    return { previewCells: cellSet, previewValid: valid }
+    return { previewCells: new Set(cells.map(([r, c]) => cellKey(r, c))), previewValid: valid }
   }, [selectedShipId, hoverCell, orientation, grid])
 
-  // Obsługa kliknięcia pola planszy
   const handleCellClick = useCallback(
     (row: number, col: number) => {
       if (!selectedShipId) return
-
-      const ship = SHIP_DEFS.find((s) => s.id === selectedShipId)!
+      const ship  = SHIP_DEFS.find((s) => s.id === selectedShipId)!
       const cells = getShipCells(row, col, ship.length, orientation)
-
       if (!isValidPlacement(cells, grid)) return
 
-      // Umieść statek na planszy
       setGrid((prev) => {
         const next = prev.map((r) => [...r])
         for (const [r, c] of cells) next[r][c] = 'ship'
         return next
       })
-
-      // Zmniejsz licznik i odznacz statek jeśli wyczerpany
       setRemainingCounts((prev) => {
         const newCount = prev[selectedShipId] - 1
         if (newCount === 0) setSelectedShipId(null)
@@ -117,74 +141,108 @@ export default function App() {
     [selectedShipId, orientation, grid],
   )
 
-  const handleSelectShip = useCallback((id: string) => {
-    // Kliknięcie tego samego statku ponownie odznacza go
-    setSelectedShipId((prev) => (prev === id ? null : id))
-  }, [])
+  const handleSelectShip    = useCallback((id: string) => setSelectedShipId((p) => p === id ? null : id), [])
+  const toggleOrientation   = useCallback(() => setOrientation((p) => p === 'horizontal' ? 'vertical' : 'horizontal'), [])
 
-  const toggleOrientation = useCallback(() => {
-    setOrientation((prev) => (prev === 'horizontal' ? 'vertical' : 'horizontal'))
-  }, [])
-
-  // Klawisz R obraca statek gdy jest wybrany
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.key === 'r' || e.key === 'R') && selectedShipId) {
-        toggleOrientation()
-      }
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key === 'r' || e.key === 'R') && selectedShipId) toggleOrientation()
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [selectedShipId, toggleOrientation])
 
-  // Losuje pozycję i orientację dla każdego statku z uwzględnieniem reguł
   const handleRandomPlace = useCallback(() => {
-    const grid = createEmptyGrid()
-
+    const g = createEmptyGrid()
     for (const ship of SHIP_DEFS) {
-      for (let instance = 0; instance < ship.totalCount; instance++) {
-        let placed = false
-        let attempts = 0
+      for (let i = 0; i < ship.totalCount; i++) {
+        let placed = false, attempts = 0
         while (!placed && attempts < 300) {
           attempts++
-          const orientation: 'horizontal' | 'vertical' =
-            Math.random() < 0.5 ? 'horizontal' : 'vertical'
-          const row = Math.floor(Math.random() * 10)
-          const col = Math.floor(Math.random() * 10)
-          const cells = getShipCells(row, col, ship.length, orientation)
-          if (isValidPlacement(cells, grid)) {
-            for (const [r, c] of cells) grid[r][c] = 'ship'
+          const o: 'horizontal' | 'vertical' = Math.random() < 0.5 ? 'horizontal' : 'vertical'
+          const r = Math.floor(Math.random() * 10)
+          const c = Math.floor(Math.random() * 10)
+          const cells = getShipCells(r, c, ship.length, o)
+          if (isValidPlacement(cells, g)) {
+            for (const [rr, cc] of cells) g[rr][cc] = 'ship'
             placed = true
           }
         }
       }
     }
-
-    setGrid(grid)
+    setGrid(g)
     setSelectedShipId(null)
     setRemainingCounts(Object.fromEntries(SHIP_DEFS.map((s) => [s.id, 0])))
-  }, [])
-
-  const handleReady = useCallback(() => {
-    // Placeholder — docelowo przejście do fazy gry
-    alert('Flota gotowa! Czekam na implementację fazy gry.')
   }, [])
 
   const handleReset = useCallback(() => {
     setGrid(createEmptyGrid())
     setSelectedShipId(null)
+    setWaitingForOpponent(false)
     setRemainingCounts(Object.fromEntries(SHIP_DEFS.map((s) => [s.id, s.totalCount])))
   }, [])
 
-  const allPlaced = SHIP_DEFS.every((s) => remainingCounts[s.id] === 0)
-  const anyPlaced = SHIP_DEFS.some((s) => remainingCounts[s.id] < s.totalCount)
+  // Gracz klika GOTOWY — zapisuje planszę do Supabase
+  // Trigger DB sprawdza czy obaj gotowi i ewentualnie zmienia status na 'playing'
+  const handleReady = useCallback(async () => {
+    if (!gameInfo) return
+    setWaitingForOpponent(true)
 
+    await supabase
+      .from('boards')
+      .upsert(
+        {
+          game_id:      gameInfo.gameId,
+          player_id:    gameInfo.playerId,
+          grid:         grid,
+          ships_placed: true,
+        },
+        { onConflict: 'game_id,player_id' },
+      )
+  }, [gameInfo, grid])
+
+  const allPlaced = SHIP_DEFS.every((s) => remainingCounts[s.id] === 0)
+  const anyPlaced = SHIP_DEFS.some((s)  => remainingCounts[s.id] < s.totalCount)
+
+  // ── Renderowanie ekranów ──────────────────────────────────
+  if (screen === 'lobby') {
+    return <Lobby onEnterGame={handleEnterGame} />
+  }
+
+  if (screen === 'waiting') {
+    return <WaitingRoom code={gameInfo!.code} onLeave={handleLeaveGame} />
+  }
+
+  if (screen === 'battle') {
+    return (
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+        <p className="text-2xl font-bold text-cyan-300">
+          ⚔️ Bitwa rozpoczęta! (wkrótce…)
+        </p>
+      </div>
+    )
+  }
+
+  // screen === 'setup'
   return (
     <div className="min-h-screen bg-gray-950 flex flex-col items-center justify-center gap-6 p-6">
+      {/* Pasek pokoju */}
+      <div className="flex items-center gap-3 text-sm text-slate-400">
+        <span>Pokój:</span>
+        <span className="font-mono font-bold text-cyan-300 tracking-widest">{gameInfo?.code}</span>
+        <span>·</span>
+        <span>{gameInfo?.isPlayer1 ? 'Gracz 1' : 'Gracz 2'}</span>
+        <button
+          onClick={handleLeaveGame}
+          className="ml-4 text-xs text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
+        >
+          ✕ Opuść grę
+        </button>
+      </div>
+
       <h1 className="text-4xl font-bold text-white tracking-wide">Statki – Multiplayer</h1>
 
       <div className="flex flex-col lg:flex-row items-start gap-6">
-        {/* Panel boczny z flotą */}
         <ShipPanel
           remainingCounts={remainingCounts}
           selectedShipId={selectedShipId}
@@ -198,14 +256,16 @@ export default function App() {
           onReset={handleReset}
         />
 
-        {/* Plansza gracza */}
         <div className="flex flex-col items-center gap-3">
+          {/* Komunikat stanu */}
           <p className="text-cyan-300 text-sm font-semibold tracking-wide">
-            {allPlaced
-              ? '✓ Flota rozmieszczona – gotowy do gry!'
-              : selectedShipId
-                ? `Wskaż miejsce na planszy (${orientation === 'horizontal' ? 'poziomo' : 'pionowo'})`
-                : 'Wybierz statek z panelu'}
+            {waitingForOpponent
+              ? '⏳ Czekam aż przeciwnik rozstawi flotę…'
+              : allPlaced
+                ? '✓ Flota rozmieszczona – kliknij GOTOWY!'
+                : selectedShipId
+                  ? `Wskaż miejsce na planszy (${orientation === 'horizontal' ? 'poziomo' : 'pionowo'})`
+                  : 'Wybierz statek z panelu'}
           </p>
           <GameBoard
             grid={grid}
